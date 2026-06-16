@@ -1,48 +1,52 @@
-# Data source for latest Amazon Linux 2023 AMI
-data "aws_ami" "amazon_linux_2023" {
+# Data source to find latest custom AMI built by Packer
+data "aws_ami" "fastapi_golden" {
   most_recent = true
-  owners      = ["amazon"]
+  owners      = ["self"]
 
   filter {
     name   = "name"
-    values = ["al2023-ami-*-x86_64"]
+    values = ["fastapi-golden-ami-${var.environment}-*"]
   }
 
   filter {
-    name   = "virtualization-type"
-    values = ["hvm"]
+    name   = "tag:Environment"
+    values = [var.environment]
+  }
+
+  filter {
+    name   = "tag:ManagedBy"
+    values = ["Packer"]
+  }
+
+  filter {
+    name   = "state"
+    values = ["available"]
   }
 }
 
-# IAM Role for EC2 instances
 resource "aws_iam_role" "ec2_role" {
   name = "${var.project_name}-${var.environment}-ec2-role"
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
-      {
-        Action = "sts:AssumeRole"
-        Effect = "Allow"
-        Principal = {
-          Service = "ec2.amazonaws.com"
-        }
+    Statement = [{
+      Action = "sts:AssumeRole"
+      Effect = "Allow"
+      Principal = {
+        Service = "ec2.amazonaws.com"
       }
-    ]
+    }]
   })
 
   tags = var.tags
 }
 
-# Instance profile for EC2
 resource "aws_iam_instance_profile" "ec2_profile" {
   name = "${var.project_name}-${var.environment}-ec2-profile"
   role = aws_iam_role.ec2_role.name
-
   tags = var.tags
 }
 
-# Security Group for ALB
 resource "aws_security_group" "alb" {
   name        = "${var.project_name}-${var.environment}-alb-sg"
   description = "Security group for Application Load Balancer"
@@ -64,15 +68,11 @@ resource "aws_security_group" "alb" {
     cidr_blocks = ["0.0.0.0/0"]
   }
 
-  tags = merge(
-    var.tags,
-    {
-      Name = "${var.project_name}-${var.environment}-alb-sg"
-    }
-  )
+  tags = merge(var.tags, {
+    Name = "${var.project_name}-${var.environment}-alb-sg"
+  })
 }
 
-# Security Group for EC2 instances
 resource "aws_security_group" "ec2" {
   name        = "${var.project_name}-${var.environment}-ec2-sg"
   description = "Security group for EC2 instances"
@@ -102,15 +102,11 @@ resource "aws_security_group" "ec2" {
     cidr_blocks = ["0.0.0.0/0"]
   }
 
-  tags = merge(
-    var.tags,
-    {
-      Name = "${var.project_name}-${var.environment}-ec2-sg"
-    }
-  )
+  tags = merge(var.tags, {
+    Name = "${var.project_name}-${var.environment}-ec2-sg"
+  })
 }
 
-# Application Load Balancer
 resource "aws_lb" "main" {
   name               = "${var.project_name}-${var.environment}-alb"
   internal           = false
@@ -120,15 +116,11 @@ resource "aws_lb" "main" {
 
   enable_deletion_protection = false
 
-  tags = merge(
-    var.tags,
-    {
-      Name = "${var.project_name}-${var.environment}-alb"
-    }
-  )
+  tags = merge(var.tags, {
+    Name = "${var.project_name}-${var.environment}-alb"
+  })
 }
 
-# Target Group
 resource "aws_lb_target_group" "main" {
   name     = "${var.project_name}-${var.environment}-tg"
   port     = 80
@@ -145,15 +137,11 @@ resource "aws_lb_target_group" "main" {
     matcher             = "200"
   }
 
-  tags = merge(
-    var.tags,
-    {
-      Name = "${var.project_name}-${var.environment}-tg"
-    }
-  )
+  tags = merge(var.tags, {
+    Name = "${var.project_name}-${var.environment}-tg"
+  })
 }
 
-# ALB Listener
 resource "aws_lb_listener" "http" {
   load_balancer_arn = aws_lb.main.arn
   port              = 80
@@ -167,10 +155,9 @@ resource "aws_lb_listener" "http" {
   tags = var.tags
 }
 
-# Launch Template
 resource "aws_launch_template" "main" {
   name_prefix   = "${var.project_name}-${var.environment}-"
-  image_id      = data.aws_ami.amazon_linux_2023.id
+  image_id      = data.aws_ami.fastapi_golden.id
   instance_type = var.instance_type
   key_name      = var.key_name != "" ? var.key_name : null
 
@@ -179,40 +166,6 @@ resource "aws_launch_template" "main" {
   }
 
   vpc_security_group_ids = [aws_security_group.ec2.id]
-
-  # User data to install Docker and run demo application
-  user_data = base64encode(<<-EOF
-    #!/bin/bash
-    # Update system packages
-    yum update -y
-    
-    # Install Docker
-    yum install -y docker
-    
-    # Start and enable Docker service
-    systemctl start docker
-    systemctl enable docker
-    
-    # Add ec2-user to docker group (allows running Docker without sudo)
-    usermod -a -G docker ec2-user
-    
-    # Install Python3 (required for Ansible)
-    yum install -y python3
-    
-    # Run a simple web server as a demo (port 80)
-    # This allows students to verify the infrastructure works immediately
-    # TIP: Replace httpd:latest with your own Docker image from Lab 1.2!
-    # Example: your-dockerhub-username/fastapi-cicd:latest
-    docker run -d \
-      --name demo-web \
-      --restart unless-stopped \
-      -p 80:80 \
-      httpd:latest
-    
-    # Log completion
-    echo "User data script completed at $(date)" >> /var/log/user-data.log
-  EOF
-  )
 
   metadata_options {
     http_endpoint               = "enabled"
@@ -226,20 +179,18 @@ resource "aws_launch_template" "main" {
 
   tag_specifications {
     resource_type = "instance"
-    tags = merge(
-      var.tags,
-      {
-        Name        = "${var.project_name}-${var.environment}-instance"
-        Environment = var.environment
-        ManagedBy   = "Terraform"
-      }
-    )
+    tags = merge(var.tags, {
+      Name        = "${var.project_name}-${var.environment}-instance"
+      Environment = var.environment
+      ManagedBy   = "Terraform"
+      AMI_ID      = data.aws_ami.fastapi_golden.id
+      AMI_Name    = data.aws_ami.fastapi_golden.name
+    })
   }
 
   tags = var.tags
 }
 
-# Auto Scaling Group
 resource "aws_autoscaling_group" "main" {
   name                      = "${var.project_name}-${var.environment}-asg"
   vpc_zone_identifier       = var.subnet_ids
@@ -254,6 +205,15 @@ resource "aws_autoscaling_group" "main" {
   launch_template {
     id      = aws_launch_template.main.id
     version = "$Latest"
+  }
+
+  instance_refresh {
+    strategy = "Rolling"
+
+    preferences {
+      min_healthy_percentage = 50
+      instance_warmup        = 60
+    }
   }
 
   tag {
